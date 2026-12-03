@@ -17,6 +17,7 @@ using RudeBot.Filters;
 using RudeBot.Services.UserProfileService;
 using RudeBot.Services.Ai;
 using RudeBot.Services.RoastLimiter;
+using RudeBot.Services.AiRequestLimiter;
 using RudeBot.Common.Helpers;
 using Microsoft.Extensions.Logging;
 
@@ -34,6 +35,7 @@ public class BotHandler : BaseHandler
     private readonly IUserProfileService _userProfileService;
     private readonly IAiResponder _aiResponder;
     private readonly IRoastLimiter _roastLimiter;
+    private readonly IAiRequestLimiter _aiRequestLimiter;
 
     private ITeslaChatCounterService _teslaChatCounterService { get; set; }
     private readonly ILogger<BotHandler> _logger;
@@ -48,6 +50,7 @@ public class BotHandler : BaseHandler
         IUserProfileService userProfileService,
         IAiResponder aiResponder,
         IRoastLimiter roastLimiter,
+        IAiRequestLimiter aiRequestLimiter,
         ILogger<BotHandler> logger)
     {
         _userManager = userManager;
@@ -60,6 +63,7 @@ public class BotHandler : BaseHandler
         _userProfileService = userProfileService;
         _aiResponder = aiResponder;
         _roastLimiter = roastLimiter;
+        _aiRequestLimiter = aiRequestLimiter;
         _logger = logger;
     }
 
@@ -404,7 +408,13 @@ public class BotHandler : BaseHandler
         {
             returnMessage = Resources.Empty;
         }
-    
+
+        if (!_aiRequestLimiter.TryAcquire(ChatId, User.Id, out var retryAfter))
+        {
+            await ReplyAiLimitExceeded(retryAfter);
+            return;
+        }
+
         try
         {
             var currentUserName = User.Username ?? User.FirstName ?? User.Id.ToString();
@@ -412,12 +422,15 @@ public class BotHandler : BaseHandler
 
             if (string.IsNullOrWhiteSpace(returnMessage))
             {
+                // Failed request shouldn't burn a daily slot
+                _aiRequestLimiter.Release(ChatId, User.Id);
                 returnMessage = Resources.OopsIDidntAgain;
             }
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "ChatGptAsk Gemini call failed");
+            _logger.LogError(ex, "ChatGptAsk DeepSeek call failed");
+            _aiRequestLimiter.Release(ChatId, User.Id);
             returnMessage = Resources.OopsIDidntAgain;
         }
 
@@ -460,7 +473,7 @@ public class BotHandler : BaseHandler
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "RoastMe Gemini call failed");
+            _logger.LogError(ex, "RoastMe DeepSeek call failed");
             returnMessage = "";
         }
 
@@ -487,11 +500,21 @@ public class BotHandler : BaseHandler
             var sendRandomMessage = (random.Next(1, 1000) > 985);
             var chatSettings = await _chatSettingsService.GetChatSettings(ChatId);
                 
+            var isReplyToBot = Message.ReplyToMessage?.From?.Id == BotClient.BotId;
+
             if (!Message.IsCommand() && chatSettings.SendRandomMessages &&
-                (Message?.ReplyToMessage?.From?.Id == BotClient.BotId ||
-                 sendRandomMessage))
+                (isReplyToBot || sendRandomMessage))
             {
-                
+                // Daily limit applies only when the user asked for the reply themselves (replied to the bot).
+                // The bot's own random trigger is never limited and doesn't spend the user's slots.
+                var isLimited = isReplyToBot && !sendRandomMessage;
+
+                if (isLimited && !_aiRequestLimiter.TryAcquire(ChatId, User.Id, out var retryAfter))
+                {
+                    await ReplyAiLimitExceeded(retryAfter);
+                    return;
+                }
+
                 // Is advice from text or use AI
                 if (chatSettings.UseChatGpt)
                 {
@@ -504,12 +527,14 @@ public class BotHandler : BaseHandler
 
                         if (string.IsNullOrWhiteSpace(replyText))
                         {
+                            if (isLimited) _aiRequestLimiter.Release(ChatId, User.Id);
                             replyText = Resources.OopsIDidntAgain;
                         }
                     }
                     catch (Exception ex)
                     {
-                        _logger.LogError(ex, "MessageTrigger Gemini call failed");
+                        _logger.LogError(ex, "MessageTrigger DeepSeek call failed");
+                        if (isLimited) _aiRequestLimiter.Release(ChatId, User.Id);
                         replyText = Resources.OopsIDidntAgain;
                     }
                 }
@@ -532,5 +557,21 @@ public class BotHandler : BaseHandler
                 await _chatMessageRepository.PersistBotSentAsync(sentMessage, replyText);
             }
         }
+    }
+
+    private async Task ReplyAiLimitExceeded(TimeSpan retryAfter)
+    {
+        var text = string.Format(Resources.AiRequestLimitExceeded,
+            _aiRequestLimiter.Limit,
+            AiRequestLimiter.FormatRetryAfter(retryAfter));
+
+        var limitMessage = await BotClient.SendMessage(chatId: ChatId, text: text, replyParameters: new ReplyParameters
+        {
+            MessageId = Message.MessageId
+        });
+
+        // Keep the chat clean: the notice itself shouldn't become spam
+        await _delayService.DelaySeconds(30);
+        await BotClient.TryDeleteMessage(limitMessage);
     }
 }

@@ -19,6 +19,7 @@ using RudeBot.Services.UserProfileService;
 using RudeBot.Services.DuplicateDetectorService;
 using RudeBot.Services.LogRetentionService;
 using RudeBot.Services.RoastLimiter;
+using RudeBot.Services.AiRequestLimiter;
 using Cron.NET;
 using Telegram.Bot;
 using RudeBot.Logging;
@@ -152,6 +153,20 @@ botClient.RegisterContainers(x =>
 
     x.RegisterType<RoastLimiter>()
         .As<IRoastLimiter>()
+        .SingleInstance();
+
+    x.Register(_ => new AiRequestLimiter(
+            int.TryParse(Environment.GetEnvironmentVariable("RUDEBOT_AI_DAILY_LIMIT"), out var aiDailyLimit)
+                ? aiDailyLimit
+                : AiRequestLimiter.DefaultLimit))
+        .As<IAiRequestLimiter>()
+        .SingleInstance();
+
+    x.Register(_ => new DeepSeekClient(
+            new HttpClient { Timeout = TimeSpan.FromMinutes(5) },
+            Environment.GetEnvironmentVariable("RUDEBOT_DEEPSEEK_API_KEY"),
+            Environment.GetEnvironmentVariable("RUDEBOT_DEEPSEEK_MODEL_NAME")))
+        .As<IDeepSeekClient>()
         .SingleInstance();
 
     x.RegisterType<UserProfileMerger>()

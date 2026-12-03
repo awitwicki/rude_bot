@@ -515,4 +515,7 @@ Start right away with the roast, no intro.</value>
   <data name="RoastMeAlreadyUsed" xml:space="preserve">
     <value>Тебе сьогодні вже засмажили 🔥 Приходь завтра.</value>
   </data>
+  <data name="AiRequestLimitExceeded" xml:space="preserve">
+    <value>Ліміт перевищено: {0} запитів до кота на добу 🙀 Зачекай ще {1}.</value>
+  </data>
 </root>

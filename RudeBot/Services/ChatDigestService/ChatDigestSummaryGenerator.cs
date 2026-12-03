@@ -1,7 +1,7 @@
 using System.Text.RegularExpressions;
-using GenerativeAI;
 using RudeBot.Domain.Resources;
 using RudeBot.Models;
+using RudeBot.Services.Ai;
 
 namespace RudeBot.Services.ChatDigestService;
 
@@ -15,11 +15,15 @@ public class ChatDigestSummaryGenerator : IChatDigestSummaryGenerator
     private static readonly Regex HeadingRegex = new(@"^\s*#+\s+", RegexOptions.Compiled | RegexOptions.Multiline);
     private static readonly Regex BulletRegex = new(@"^\s*[\*\-]\s+", RegexOptions.Compiled | RegexOptions.Multiline);
 
+    private readonly IDeepSeekClient _deepSeekClient;
+
+    public ChatDigestSummaryGenerator(IDeepSeekClient deepSeekClient)
+    {
+        _deepSeekClient = deepSeekClient;
+    }
+
     public async Task<string> GenerateSummary(List<ChatMessage> messages)
     {
-        var googleAi = new GoogleAi(Environment.GetEnvironmentVariable("RUDEBOT_GEMINI_API_KEY")!);
-        var googleModel = googleAi.CreateGenerativeModel(Environment.GetEnvironmentVariable("RUDEBOT_GEMINI_MODEL_NAME")!);
-
         var messagesText = string.Join("\n",
             messages.Select(m => $"[{m.CreatedAt:HH:mm}] {m.UserName}: {m.Text}"));
 
@@ -30,8 +34,8 @@ public class ChatDigestSummaryGenerator : IChatDigestSummaryGenerator
 
         var prompt = Resources.SummarizeMessagesPrompt + "\n\n" + messagesText;
 
-        var response = await googleModel.GenerateContentAsync(prompt);
-        return StripMarkdown(response.Text());
+        var response = await _deepSeekClient.CompleteAsync(prompt);
+        return StripMarkdown(response);
     }
 
     private static string StripMarkdown(string? text)

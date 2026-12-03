@@ -5,7 +5,7 @@ using RudeBot.Services.ChatContextService;
 namespace RudeBot.Services.Ai;
 
 /// <summary>
-/// Збирає промпт для Gemini. Тексти профілів сюди навмисно не потрапляють —
+/// Збирає промпт для моделі. Тексти профілів сюди навмисно не потрапляють —
 /// модель дістає їх сама через ChatRagTool, коли вони справді потрібні.
 /// </summary>
 public static class AiPromptBuilder

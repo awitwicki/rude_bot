@@ -4,6 +4,6 @@ namespace RudeBot.Services.UserProfileService;
 
 public interface IUserProfileMerger
 {
-    /// Returns the new profile text (already truncated). On failure or empty Gemini response, returns existingProfile unchanged.
+    /// Returns the new profile text (already truncated). On failure or empty AI response, returns existingProfile unchanged.
     Task<string> MergeAsync(string existingProfile, string userName, List<ChatMessage> userMessages);
 }

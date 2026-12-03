@@ -3,7 +3,7 @@ namespace RudeBot.Services.Ai;
 public interface IAiResponder
 {
     /// <summary>
-    /// Відповідь «кота» на повідомлення. Кидає виняток, якщо Gemini недоступний —
+    /// Відповідь «кота» на повідомлення. Кидає виняток, якщо DeepSeek недоступний —
     /// фолбек на Resources.OopsIDidntAgain лишається відповідальністю хендлера.
     /// </summary>
     Task<string> RespondAsync(
@@ -15,7 +15,7 @@ public interface IAiResponder
 
     /// <summary>
     /// Roast користувача (/roastme) на основі його профілю, статистики та повідомлень.
-    /// Кидає виняток, якщо Gemini недоступний.
+    /// Кидає виняток, якщо DeepSeek недоступний.
     /// </summary>
     Task<string> RoastAsync(
         long chatId,

@@ -1,5 +1,3 @@
-using GenerativeAI;
-using GenerativeAI.Core;
 using Microsoft.Extensions.Logging;
 using RudeBot.Domain;
 using RudeBot.Managers;
@@ -14,6 +12,7 @@ public class AiResponder : IAiResponder
     private readonly IUserProfileService _userProfileService;
     private readonly IChatContextService _chatContextService;
     private readonly IChatMessageRepository _chatMessageRepository;
+    private readonly IDeepSeekClient _deepSeekClient;
     private readonly ILogger<AiResponder> _logger;
 
     private const int RoastMessagesCount = 50;
@@ -23,12 +22,14 @@ public class AiResponder : IAiResponder
         IUserProfileService userProfileService,
         IChatContextService chatContextService,
         IChatMessageRepository chatMessageRepository,
+        IDeepSeekClient deepSeekClient,
         ILogger<AiResponder> logger)
     {
         _userManager = userManager;
         _userProfileService = userProfileService;
         _chatContextService = chatContextService;
         _chatMessageRepository = chatMessageRepository;
+        _deepSeekClient = deepSeekClient;
         _logger = logger;
     }
 
@@ -51,22 +52,9 @@ public class AiResponder : IAiResponder
         var prompt = AiPromptBuilder.Build(
             userId, userName, message, context, roster, Consts.BotUserId, Consts.CreatorId);
 
-        var googleAi = new GoogleAi(Environment.GetEnvironmentVariable("RUDEBOT_GEMINI_API_KEY")!);
-        var model = googleAi.CreateGenerativeModel(Environment.GetEnvironmentVariable("RUDEBOT_GEMINI_MODEL_NAME")!);
-
         var tool = new ChatRagTool(chatId, roster, _chatMessageRepository, _userProfileService, _logger);
 
-        model.AddFunctionTool(tool, functionCallingBehaviour: new FunctionCallingBehaviour
-        {
-            FunctionEnabled = true,
-            AutoCallFunction = true,
-            AutoReplyFunction = true,
-            AutoHandleBadFunctionCalls = true,
-        });
-
-        var response = await model.GenerateContentAsync(prompt, cancellationToken);
-
-        return response.Text();
+        return await _deepSeekClient.CompleteAsync(prompt, tool, cancellationToken);
     }
 
     public async Task<string> RoastAsync(
@@ -82,11 +70,6 @@ public class AiResponder : IAiResponder
 
         var prompt = RoastPromptBuilder.Build(userName, profile, stats, messages);
 
-        var googleAi = new GoogleAi(Environment.GetEnvironmentVariable("RUDEBOT_GEMINI_API_KEY")!);
-        var model = googleAi.CreateGenerativeModel(Environment.GetEnvironmentVariable("RUDEBOT_GEMINI_MODEL_NAME")!);
-
-        var response = await model.GenerateContentAsync(prompt, cancellationToken);
-
-        return response.Text();
+        return await _deepSeekClient.CompleteAsync(prompt, cancellationToken: cancellationToken);
     }
 }

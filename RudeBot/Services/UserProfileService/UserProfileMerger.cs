@@ -1,7 +1,7 @@
-using GenerativeAI;
 using Microsoft.Extensions.Logging;
 using RudeBot.Domain.Resources;
 using RudeBot.Models;
+using RudeBot.Services.Ai;
 
 namespace RudeBot.Services.UserProfileService;
 
@@ -9,8 +9,11 @@ public class UserProfileMerger : IUserProfileMerger
 {
     private readonly ILogger<UserProfileMerger> _logger;
 
-    public UserProfileMerger(ILogger<UserProfileMerger> logger)
+    private readonly IDeepSeekClient _deepSeekClient;
+
+    public UserProfileMerger(IDeepSeekClient deepSeekClient, ILogger<UserProfileMerger> logger)
     {
+        _deepSeekClient = deepSeekClient;
         _logger = logger;
     }
 
@@ -21,9 +24,6 @@ public class UserProfileMerger : IUserProfileMerger
 
         try
         {
-            var googleAi = new GoogleAi(Environment.GetEnvironmentVariable("RUDEBOT_GEMINI_API_KEY")!);
-            var googleModel = googleAi.CreateGenerativeModel(Environment.GetEnvironmentVariable("RUDEBOT_GEMINI_MODEL_NAME")!);
-
             var messagesText = string.Join("\n",
                 userMessages.Select(m => $"[{m.CreatedAt:HH:mm}] {m.Text}"));
 
@@ -33,8 +33,7 @@ public class UserProfileMerger : IUserProfileMerger
                          + $"Користувач: {userName}\n\n"
                          + $"Сьогоднішні повідомлення:\n{messagesText}";
 
-            var response = await googleModel.GenerateContentAsync(prompt);
-            var text = response.Text();
+            var text = await _deepSeekClient.CompleteAsync(prompt);
 
             if (string.IsNullOrWhiteSpace(text))
                 return existingProfile;

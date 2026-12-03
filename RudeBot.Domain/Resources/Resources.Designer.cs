@@ -650,5 +650,11 @@ namespace RudeBot.Domain.Resources {
                 return ResourceManager.GetString("RoastMeAlreadyUsed", resourceCulture);
             }
         }
+
+        public static string AiRequestLimitExceeded {
+            get {
+                return ResourceManager.GetString("AiRequestLimitExceeded", resourceCulture);
+            }
+        }
     }
 }

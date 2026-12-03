@@ -1,7 +1,5 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using GenerativeAI.Core;
-using GenerativeAI.Types;
 using Microsoft.Extensions.Logging;
 using RudeBot.Services.UserProfileService;
 
@@ -12,7 +10,7 @@ namespace RudeBot.Services.Ai;
 /// функції, тож попросити дані іншого чату модель не може навіть теоретично.
 /// Живе рівно один запит: разом з ним живе і лічильник викликів.
 /// </summary>
-public class ChatRagTool : IFunctionTool
+public class ChatRagTool : IAiToolSet
 {
     public const string GetUserProfile = "get_user_profile";
     public const string GetUserMessages = "get_user_messages";
@@ -58,83 +56,70 @@ public class ChatRagTool : IFunctionTool
 
     public bool IsContainFunction(string name) => FunctionNames.Contains(name);
 
-    public Tool AsTool() => new()
+    public IReadOnlyList<AiFunctionDefinition> Functions { get; } = new List<AiFunctionDefinition>
     {
-        FunctionDeclarations = new List<FunctionDeclaration>
-        {
-            new()
-            {
-                Name = GetUserProfile,
-                Description = "Що ти пам'ятаєш про учасника чату: характер, звички, улюблені теми. "
-                            + "Виклич, коли питання стосується конкретної людини.",
-                Parameters = ObjectSchema(
-                    ("user_name", SchemaType.STRING, "Ім'я або нік учасника так, як його згадують у чаті.", true)),
-            },
-            new()
-            {
-                Name = GetUserMessages,
-                Description = "Останні повідомлення конкретного учасника, новіші спочатку. "
-                            + "Виклич, коли треба саме те, що людина писала, а не переказ.",
-                Parameters = ObjectSchema(
-                    ("user_name", SchemaType.STRING, "Ім'я або нік учасника.", true),
-                    ("count", SchemaType.INTEGER, $"Скільки повідомлень повернути, від 1 до {MaxUserMessages}. За замовчуванням {DefaultUserMessages}.", false)),
-            },
-            new()
-            {
-                Name = GetUserStats,
-                Description = "Статистика учасника в цьому чаті: карма, попередження, кількість повідомлень і матюків.",
-                Parameters = ObjectSchema(
-                    ("user_name", SchemaType.STRING, "Ім'я або нік учасника.", true)),
-            },
-            new()
-            {
-                Name = SearchMessages,
-                Description = "Пошук по тексту всіх повідомлень чату. Виклич, коли питання про тему чи подію, а не про людину.",
-                Parameters = ObjectSchema(
-                    ("query", SchemaType.STRING, "Слово або фраза для пошуку.", true),
-                    ("count", SchemaType.INTEGER, $"Скільки результатів повернути, від 1 до {MaxSearchResults}. За замовчуванням {DefaultSearchResults}.", false)),
-            },
-        },
+        new(
+            GetUserProfile,
+            "Що ти пам'ятаєш про учасника чату: характер, звички, улюблені теми. "
+            + "Виклич, коли питання стосується конкретної людини.",
+            ObjectSchema(
+                ("user_name", "string", "Ім'я або нік учасника так, як його згадують у чаті.", true))),
+        new(
+            GetUserMessages,
+            "Останні повідомлення конкретного учасника, новіші спочатку. "
+            + "Виклич, коли треба саме те, що людина писала, а не переказ.",
+            ObjectSchema(
+                ("user_name", "string", "Ім'я або нік учасника.", true),
+                ("count", "integer", $"Скільки повідомлень повернути, від 1 до {MaxUserMessages}. За замовчуванням {DefaultUserMessages}.", false))),
+        new(
+            GetUserStats,
+            "Статистика учасника в цьому чаті: карма, попередження, кількість повідомлень і матюків.",
+            ObjectSchema(
+                ("user_name", "string", "Ім'я або нік учасника.", true))),
+        new(
+            SearchMessages,
+            "Пошук по тексту всіх повідомлень чату. Виклич, коли питання про тему чи подію, а не про людину.",
+            ObjectSchema(
+                ("query", "string", "Слово або фраза для пошуку.", true),
+                ("count", "integer", $"Скільки результатів повернути, від 1 до {MaxSearchResults}. За замовчуванням {DefaultSearchResults}.", false))),
     };
 
-    public async Task<FunctionResponse> CallAsync(FunctionCall functionCall, CancellationToken cancellationToken = default)
+    public async Task<JsonNode> CallAsync(string name, JsonNode? args, CancellationToken cancellationToken = default)
     {
-        // Google_GenerativeAI dispatches усі функції одного ходу моделі ПАРАЛЕЛЬНО (Task.Run + Task.WhenAll),
-        // а IChatMessageRepository/IUserProfileService тут ділять один InstancePerLifetimeScope DataContext.
-        // Без цього гейту паралельні виклики або впадуть на "A second operation was started on this context
-        // instance...", або зроблять read-check-increment бюджету неатомарним.
+        // IChatMessageRepository/IUserProfileService тут ділять один InstancePerLifetimeScope DataContext.
+        // DeepSeekClient викликає функції послідовно, але гейт лишається страховкою: без нього паралельні
+        // виклики або впадуть на "A second operation was started on this context instance...",
+        // або зроблять read-check-increment бюджету неатомарним.
         await _gate.WaitAsync(cancellationToken);
 
         try
         {
-            var response = new FunctionResponse(functionCall.Name) { Id = functionCall.Id };
-
             try
             {
                 if (_callsMade >= _callBudget)
                 {
                     _logger.LogWarning("ChatRagTool call budget exhausted for chat {ChatId}", _chatId);
-                    return WithPayload(response, new { error = "call_budget_exceeded" });
+                    return ToNode(new { error = "call_budget_exceeded" });
                 }
 
                 _callsMade++;
 
-                object payload = functionCall.Name switch
+                object payload = name switch
                 {
-                    GetUserProfile => await HandleGetUserProfileAsync(functionCall.Args),
-                    GetUserMessages => await HandleGetUserMessagesAsync(functionCall.Args),
-                    GetUserStats => HandleGetUserStats(functionCall.Args),
-                    SearchMessages => await HandleSearchMessagesAsync(functionCall.Args),
+                    GetUserProfile => await HandleGetUserProfileAsync(args),
+                    GetUserMessages => await HandleGetUserMessagesAsync(args),
+                    GetUserStats => HandleGetUserStats(args),
+                    SearchMessages => await HandleSearchMessagesAsync(args),
                     _ => new { error = "unknown_function" },
                 };
 
-                return WithPayload(response, payload);
+                return ToNode(payload);
             }
             catch (Exception ex)
             {
-                // Виняток посеред авто-циклу бібліотеки вбив би всю відповідь, тому все ловимо тут.
-                _logger.LogError(ex, "ChatRagTool {Function} failed for chat {ChatId}", functionCall.Name, _chatId);
-                return WithPayload(response, new { error = "internal" });
+                // Виняток посеред циклу function calling вбив би всю відповідь, тому все ловимо тут.
+                _logger.LogError(ex, "ChatRagTool {Function} failed for chat {ChatId}", name, _chatId);
+                return ToNode(new { error = "internal" });
             }
         }
         finally
@@ -245,21 +230,31 @@ public class ChatRagTool : IFunctionTool
         return false;
     }
 
-    private static FunctionResponse WithPayload(FunctionResponse response, object payload)
+    // Кирилицю не екрануємо в \uXXXX: так результат і читабельніший для моделі, і дешевший у токенах.
+    private static readonly JsonSerializerOptions PayloadOptions = new()
     {
-        response.Response = JsonSerializer.SerializeToNode(payload) ?? new JsonObject();
-        return response;
-    }
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+    };
 
-    private static Schema ObjectSchema(params (string Name, SchemaType Type, string Description, bool Required)[] properties) =>
-        new()
+    private static JsonNode ToNode(object payload) =>
+        JsonSerializer.SerializeToNode(payload, PayloadOptions) ?? new JsonObject();
+
+    private static JsonObject ObjectSchema(params (string Name, string Type, string Description, bool Required)[] properties)
+    {
+        var props = new JsonObject();
+
+        foreach (var p in properties)
         {
-            Type = SchemaType.OBJECT.ToString(),
-            Properties = properties.ToDictionary(
-                p => p.Name,
-                p => new Schema { Type = p.Type.ToString(), Description = p.Description }),
-            Required = properties.Where(p => p.Required).Select(p => p.Name).ToList(),
+            props[p.Name] = new JsonObject { ["type"] = p.Type, ["description"] = p.Description };
+        }
+
+        return new JsonObject
+        {
+            ["type"] = "object",
+            ["properties"] = props,
+            ["required"] = new JsonArray(properties.Where(p => p.Required).Select(p => (JsonNode?)JsonValue.Create(p.Name)).ToArray()),
         };
+    }
 
     // ToString(), а не GetValue<string>(): модель цілком може прислати число там, де очікується рядок.
     private static string GetString(JsonNode? args, string name) => args?[name]?.ToString() ?? "";

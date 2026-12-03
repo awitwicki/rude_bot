@@ -8,7 +8,7 @@ public interface IRoastLimiter
     bool TryAcquire(long chatId, long userId);
 
     /// <summary>
-    /// Повертає слот, якщо roast не вдався (наприклад, Gemini впав), щоб людина могла спробувати ще.
+    /// Повертає слот, якщо roast не вдався (наприклад, DeepSeek впав), щоб людина могла спробувати ще.
     /// </summary>
     void Release(long chatId, long userId);
 }

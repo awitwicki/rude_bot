@@ -8,7 +8,7 @@ Telegram karma bot for @rude_chat community. Tracks user reputation, detects pro
 - PostgreSQL via EF Core 9 (Npgsql)
 - Telegram.Bot 22.3 + PowerBot.Lite 2.2.5 (bot framework)
 - Autofac (DI)
-- Google Gemini API (chat digest summaries)
+- DeepSeek API (AI replies, chat digest summaries, user profiles)
 - Cron.NET (scheduled tasks)
 - Docker (multi-stage build, docker-compose)
 
@@ -35,8 +35,9 @@ DatabaseChatMigrator/ CLI tool for importing Telegram JSON chat exports
 
 - `RUDEBOT_TELEGRAM_TOKEN` — Bot token (required)
 - `RUDEBOT_DB_CONNECTION_STRING` — PostgreSQL connection string (required)
-- `RUDEBOT_GEMINI_API_KEY` — Google Gemini API key
-- `RUDEBOT_GEMINI_MODEL_NAME` — Gemini model name
+- `RUDEBOT_DEEPSEEK_API_KEY` — DeepSeek API key
+- `RUDEBOT_DEEPSEEK_MODEL_NAME` — DeepSeek model name (default: deepseek-flash)
+- `RUDEBOT_AI_DAILY_LIMIT` — AI requests per user per chat per 24h (default: 10)
 - `RUDEBOT_FLOOD_TIMEOUT` — Rate limiting in seconds (default: 30)
 - `RUDEBOT_DELETE_TIMEOUT` — Auto-delete bot messages in seconds (default: 60)
 - `RUDEBOT_ALLOWED_CHATS` — Comma-separated whitelist of allowed chat IDs

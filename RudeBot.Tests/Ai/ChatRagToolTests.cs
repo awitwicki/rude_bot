@@ -1,5 +1,4 @@
 using System.Text.Json.Nodes;
-using GenerativeAI.Types;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
 using NSubstitute.ExceptionExtensions;
@@ -31,7 +30,7 @@ public class ChatRagToolTests
     private ChatRagTool CreateTool(int callBudget = 6) =>
         new(ChatId, Roster, _messages, _profiles, NullLogger.Instance, callBudget);
 
-    private static FunctionCall Call(string name, params (string Key, object Value)[] args)
+    private static (string Name, JsonNode? Args) Call(string name, params (string Key, object Value)[] args)
     {
         var node = new JsonObject();
 
@@ -45,23 +44,23 @@ public class ChatRagToolTests
             };
         }
 
-        return new FunctionCall { Id = "call-1", Name = name, Args = node };
+        return (name, node);
     }
 
-    private static string Field(FunctionResponse response, string name) =>
-        response.Response?[name]?.ToString() ?? "";
+    private static string Field(JsonNode response, string name) =>
+        response[name]?.ToString() ?? "";
 
     [Fact]
-    public void AsTool_DeclaresAllFourFunctions()
+    public void Functions_DeclaresAllFourFunctions()
     {
-        var declarations = CreateTool().AsTool().FunctionDeclarations;
+        var declarations = CreateTool().Functions;
 
-        Assert.NotNull(declarations);
         Assert.Equal(
             new[] { "get_user_messages", "get_user_profile", "get_user_stats", "search_messages" },
-            declarations!.Select(d => d.Name).OrderBy(n => n, StringComparer.Ordinal));
+            declarations.Select(d => d.Name).OrderBy(n => n, StringComparer.Ordinal));
         Assert.All(declarations, d => Assert.False(string.IsNullOrWhiteSpace(d.Description)));
-        Assert.All(declarations, d => Assert.NotNull(d.Parameters));
+        Assert.All(declarations, d => Assert.Equal("object", d.Parameters["type"]?.ToString()));
+        Assert.All(declarations, d => Assert.NotEmpty(d.Parameters["required"]!.AsArray()));
     }
 
     [Theory]
@@ -88,7 +87,6 @@ public class ChatRagToolTests
 
         Assert.Equal("John Doe", Field(response, "user_name"));
         Assert.Equal("Любить теслу", Field(response, "profile"));
-        Assert.Equal("call-1", response.Id);
     }
 
     [Fact]
@@ -119,7 +117,7 @@ public class ChatRagToolTests
         var response = await CreateTool().CallAsync(Call("get_user_stats", ("user_name", "petro")));
 
         Assert.Equal("ambiguous", Field(response, "error"));
-        Assert.Equal(2, response.Response?["candidates"]?.AsArray().Count);
+        Assert.Equal(2, response["candidates"]?.AsArray().Count);
     }
 
     [Fact]
@@ -128,7 +126,7 @@ public class ChatRagToolTests
         var response = await CreateTool().CallAsync(Call("get_user_stats", ("user_name", "хтось")));
 
         Assert.Equal("not_found", Field(response, "error"));
-        Assert.Equal(3, response.Response?["known_users"]?.AsArray().Count);
+        Assert.Equal(3, response["known_users"]?.AsArray().Count);
     }
 
     [Fact]
@@ -145,9 +143,9 @@ public class ChatRagToolTests
         var tool = CreateTool(callBudget: 2);
         var call = Call("get_user_stats", ("user_name", "John Doe"));
 
-        Assert.Equal("", Field(await tool.CallAsync(call), "error"));
-        Assert.Equal("", Field(await tool.CallAsync(call), "error"));
-        Assert.Equal("call_budget_exceeded", Field(await tool.CallAsync(call), "error"));
+        Assert.Equal("", Field(await tool.CallAsync(call.Name, call.Args), "error"));
+        Assert.Equal("", Field(await tool.CallAsync(call.Name, call.Args), "error"));
+        Assert.Equal("call_budget_exceeded", Field(await tool.CallAsync(call.Name, call.Args), "error"));
     }
 
     [Fact]
@@ -156,7 +154,7 @@ public class ChatRagToolTests
         var tool = CreateTool(callBudget: 3);
         var call = Call("get_user_stats", ("user_name", "John Doe"));
 
-        var responses = await Task.WhenAll(Enumerable.Range(0, 10).Select(_ => tool.CallAsync(call)));
+        var responses = await Task.WhenAll(Enumerable.Range(0, 10).Select(_ => tool.CallAsync(call.Name, call.Args)));
 
         var succeeded = responses.Count(r => Field(r, "error") == "");
         var exceeded = responses.Count(r => Field(r, "error") == "call_budget_exceeded");
@@ -178,7 +176,7 @@ public class ChatRagToolTests
     [Fact]
     public async Task CallAsync_HandlesMissingArguments()
     {
-        var response = await CreateTool().CallAsync(new FunctionCall { Id = "x", Name = "get_user_stats", Args = null });
+        var response = await CreateTool().CallAsync("get_user_stats", null);
 
         Assert.Equal("not_found", Field(response, "error"));
     }
@@ -196,7 +194,7 @@ public class ChatRagToolTests
         var response = await CreateTool().CallAsync(Call("get_user_messages", ("user_name", "johndoe")));
 
         Assert.Equal("John Doe", Field(response, "user_name"));
-        var messages = response.Response?["messages"]?.AsArray();
+        var messages = response["messages"]?.AsArray();
         Assert.Single(messages!);
         Assert.Equal("привіт", messages![0]?["text"]?.ToString());
         Assert.Equal("2026-07-01 12:00", messages[0]?["created_at"]?.ToString());
@@ -224,7 +222,7 @@ public class ChatRagToolTests
 
         var response = await CreateTool().CallAsync(Call("get_user_messages", ("user_name", "johndoe")));
 
-        var text = response.Response?["messages"]?.AsArray()[0]?["text"]?.ToString();
+        var text = response["messages"]?.AsArray()[0]?["text"]?.ToString();
         Assert.Equal(ChatRagTool.MaxTextLength + 1, text!.Length);
         Assert.EndsWith("…", text);
     }
@@ -239,7 +237,7 @@ public class ChatRagToolTests
         var response = await CreateTool().CallAsync(Call("search_messages", ("query", "тесла")));
 
         Assert.Equal("тесла", Field(response, "query"));
-        var messages = response.Response?["messages"]?.AsArray();
+        var messages = response["messages"]?.AsArray();
         Assert.Equal("Petro Petrenko", messages![0]?["user_name"]?.ToString());
         Assert.Equal("тесла зарядилась", messages[0]?["text"]?.ToString());
     }
@@ -253,7 +251,7 @@ public class ChatRagToolTests
 
         var response = await CreateTool().CallAsync(Call("search_messages", ("query", "тесла")));
 
-        var messages = response.Response?["messages"]?.AsArray();
+        var messages = response["messages"]?.AsArray();
         Assert.Equal("colduser", messages![0]?["user_name"]?.ToString());
     }
 
@@ -301,4 +299,10 @@ public class ChatRagToolTests
         Assert.Equal("", Field(response, "error"));
         Assert.Equal("C:\\Users\\foo\ntest", Field(response, "query"));
     }
+}
+
+internal static class ChatRagToolTestExtensions
+{
+    public static Task<JsonNode> CallAsync(this ChatRagTool tool, (string Name, JsonNode? Args) call) =>
+        tool.CallAsync(call.Name, call.Args);
 }

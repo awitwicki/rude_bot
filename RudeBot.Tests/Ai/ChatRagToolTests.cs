@@ -60,7 +60,7 @@ public class ChatRagToolTests
             declarations.Select(d => d.Name).OrderBy(n => n, StringComparer.Ordinal));
         Assert.All(declarations, d => Assert.False(string.IsNullOrWhiteSpace(d.Description)));
         Assert.All(declarations, d => Assert.Equal("object", d.Parameters["type"]?.ToString()));
-        Assert.All(declarations, d => Assert.NotEmpty(d.Parameters["required"]!.AsArray()));
+        Assert.All(declarations, d => Assert.NotEmpty(d.Parameters["properties"]!.AsObject()));
     }
 
     [Theory]
@@ -197,7 +197,7 @@ public class ChatRagToolTests
         var messages = response["messages"]?.AsArray();
         Assert.Single(messages!);
         Assert.Equal("привіт", messages![0]?["text"]?.ToString());
-        Assert.Equal("2026-07-01 12:00", messages[0]?["created_at"]?.ToString());
+        Assert.Equal("2026-07-01 15:00", messages[0]?["created_at"]?.ToString());
     }
 
     [Fact]
@@ -227,77 +227,93 @@ public class ChatRagToolTests
         Assert.EndsWith("…", text);
     }
 
+    private void SearchReturns(params ChatMessage[] hits)
+    {
+        _messages.SearchAsync(Arg.Any<long>(), Arg.Any<ChatMessageSearch>()).Returns(hits.ToList());
+        _messages.GetAroundAsync(Arg.Any<ChatMessage>(), Arg.Any<int>(), Arg.Any<TimeSpan>()).Returns(new List<ChatMessage>());
+    }
+
+    private ChatMessageSearch LastSearch() =>
+        (ChatMessageSearch)_messages.ReceivedCalls()
+            .Last(c => c.GetMethodInfo().Name == nameof(IChatMessageRepository.SearchAsync)).GetArguments()[1]!;
+
+    private static JsonNode Args(string json) => JsonNode.Parse(json)!;
+
     [Fact]
-    public async Task CallAsync_SearchesMessagesAndEchoesQuery()
+    public async Task Search_ReturnsHitWithNeighboursInOneFragment()
     {
         var t0 = new DateTime(2026, 7, 1, 9, 15, 0, DateTimeKind.Utc);
-        _messages.SearchAsync(ChatId, Arg.Is<string>(q => q == "тесла"), ChatRagTool.DefaultSearchResults, Arg.Any<bool>())
-            .Returns(new List<ChatMessage> { Msg(8, "petro", "тесла зарядилась", t0) });
+        var before = Msg(999999, "colduser", "що купив?", t0.AddMinutes(-1));
+        var hit = Msg(8, "petro", "теслу", t0);
+        var secondHit = Msg(8, "petro", "тесла топ", t0.AddMinutes(1));
+        (before.Id, hit.Id, secondHit.Id) = (1, 2, 3);
+        SearchReturns(hit, secondHit);
+        _messages.GetAroundAsync(hit, Arg.Any<int>(), Arg.Any<TimeSpan>()).Returns(new List<ChatMessage> { before, secondHit });
 
-        var response = await CreateTool().CallAsync(Call("search_messages", ("query", "тесла")));
+        var response = await CreateTool().CallAsync("search_messages", Args("""{"keywords":["тесла"]}"""));
 
-        Assert.Equal("тесла", Field(response, "query"));
-        var messages = response["messages"]?.AsArray();
-        Assert.Equal("Petro Petrenko", messages![0]?["user_name"]?.ToString());
-        Assert.Equal("тесла зарядилась", messages[0]?["text"]?.ToString());
+        Assert.Equal("2", Field(response, "found"));
+        var fragment = Assert.Single(response["fragments"]!.AsArray())!.AsArray();
+        Assert.Equal(new[] { "що купив?", "теслу", "тесла топ" }, fragment.Select(m => Field(m!, "text")));
+        Assert.Equal(new[] { "false", "true", "true" }, fragment.Select(m => Field(m!, "match")));
+        Assert.Equal("colduser", Field(fragment[0]!, "user_name"));
+        Assert.Equal("Petro Petrenko", Field(fragment[1]!, "user_name"));
+        Assert.Equal("2026-07-01 12:15", Field(fragment[1]!, "created_at"));
     }
 
     [Fact]
-    public async Task CallAsync_SearchFallsBackToRawHandleForUserNotInRoster()
+    public async Task Search_PassesAllFiltersToRepository()
+    {
+        SearchReturns();
+        var tool = new ChatRagTool(ChatId, Roster, _messages, _profiles, NullLogger.Instance, currentMessageId: 55);
+
+        await tool.CallAsync("search_messages", Args(
+            """{"keywords":["тесла","купив машину"],"user_name":"johndoe","date_from":"2026-07-01","date_to":"2026-07-01","count":999}"""));
+
+        var search = LastSearch();
+        Assert.Equal(new[] { "тесл", "купив", "машин" }, search.Terms);
+        Assert.Equal(7, search.UserId);
+        Assert.Equal(new DateTime(2026, 6, 30, 21, 0, 0), search.FromUtc);
+        Assert.Equal(new DateTime(2026, 7, 1, 21, 0, 0), search.ToUtc);
+        Assert.Equal(55, search.ExcludeMessageId);
+        Assert.Equal(ChatRagTool.MaxSearchResults, search.Count);
+        await _messages.DidNotReceive().SearchAsync(Arg.Is<long>(id => id != ChatId), Arg.Any<ChatMessageSearch>());
+    }
+
+    [Fact]
+    public async Task Search_ByDateOnly_ReturnsChronologicalFeed()
     {
         var t0 = DateTime.UtcNow;
-        _messages.SearchAsync(ChatId, "тесла", ChatRagTool.DefaultSearchResults)
-            .Returns(new List<ChatMessage> { Msg(999999, "colduser", "стара тесла-згадка", t0) });
+        SearchReturns(Msg(8, "petro", "друге", t0), Msg(8, "petro", "перше", t0.AddMinutes(-5)));
 
-        var response = await CreateTool().CallAsync(Call("search_messages", ("query", "тесла")));
+        var response = await CreateTool().CallAsync("search_messages", Args("""{"date_from":"2026-07-01"}"""));
 
-        var messages = response["messages"]?.AsArray();
-        Assert.Equal("colduser", messages![0]?["user_name"]?.ToString());
+        var fragment = Assert.Single(response["fragments"]!.AsArray())!.AsArray();
+        Assert.Equal(new[] { "перше", "друге" }, fragment.Select(m => Field(m!, "text")));
+        await _messages.DidNotReceive().GetAroundAsync(Arg.Any<ChatMessage>(), Arg.Any<int>(), Arg.Any<TimeSpan>());
+    }
+
+    [Theory]
+    [InlineData("""{"keywords":["  "]}""", "empty_query")]
+    [InlineData("""{}""", "empty_query")]
+    [InlineData("""{"keywords":["тесла"],"date_from":"вчора"}""", "bad_date")]
+    [InlineData("""{"keywords":["тесла"],"user_name":"хтось"}""", "not_found")]
+    public async Task Search_RejectsBadArguments(string args, string error)
+    {
+        var response = await CreateTool().CallAsync("search_messages", Args(args));
+
+        Assert.Equal(error, Field(response, "error"));
+        await _messages.DidNotReceive().SearchAsync(Arg.Any<long>(), Arg.Any<ChatMessageSearch>());
     }
 
     [Fact]
-    public async Task CallAsync_ClampsSearchCount()
+    public async Task Search_AcceptsKeywordsAsPlainString()
     {
-        _messages.SearchAsync(ChatId, Arg.Any<string>(), Arg.Any<int>(), Arg.Any<bool>()).Returns(new List<ChatMessage>());
+        SearchReturns();
 
-        await CreateTool().CallAsync(Call("search_messages", ("query", "тесла"), ("count", 999)));
+        await CreateTool().CallAsync("search_messages", Args("""{"keywords":"тесла, зп"}"""));
 
-        await _messages.Received(1).SearchAsync(ChatId, Arg.Is<string>(q => q == "тесла"), ChatRagTool.MaxSearchResults, Arg.Any<bool>());
-    }
-
-    [Fact]
-    public async Task CallAsync_RejectsEmptySearchQuery()
-    {
-        var response = await CreateTool().CallAsync(Call("search_messages", ("query", "   ")));
-
-        Assert.Equal("empty_query", Field(response, "error"));
-        await _messages.DidNotReceive().SearchAsync(Arg.Any<long>(), Arg.Any<string>(), Arg.Any<int>());
-    }
-
-    [Fact]
-    public async Task CallAsync_NeverReachesOutsideItsOwnChat()
-    {
-        _messages.GetLastNByUserAsync(Arg.Any<long>(), Arg.Any<long>(), Arg.Any<int>()).Returns(new List<ChatMessage>());
-        _messages.SearchAsync(Arg.Any<long>(), Arg.Any<string>(), Arg.Any<int>()).Returns(new List<ChatMessage>());
-        var tool = CreateTool();
-
-        await tool.CallAsync(Call("get_user_messages", ("user_name", "johndoe")));
-        await tool.CallAsync(Call("search_messages", ("query", "тесла")));
-
-        await _messages.DidNotReceive().GetLastNByUserAsync(Arg.Is<long>(id => id != ChatId), Arg.Any<long>(), Arg.Any<int>());
-        await _messages.DidNotReceive().SearchAsync(Arg.Is<long>(id => id != ChatId), Arg.Any<string>(), Arg.Any<int>());
-    }
-
-    [Fact]
-    public async Task CallAsync_HandlesQueryWithBackslashAndNewline()
-    {
-        _messages.SearchAsync(ChatId, Arg.Any<string>(), Arg.Any<int>(), Arg.Any<bool>())
-            .Returns(new List<ChatMessage>());
-
-        var response = await CreateTool().CallAsync(Call("search_messages", ("query", "C:\\Users\\foo\ntest")));
-
-        Assert.Equal("", Field(response, "error"));
-        Assert.Equal("C:\\Users\\foo\ntest", Field(response, "query"));
+        Assert.Equal(new[] { "тесл", "зп" }, LastSearch().Terms);
     }
 }
 

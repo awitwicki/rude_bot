@@ -16,6 +16,12 @@ public class DeepSeekClient : IDeepSeekClient
     // Скільки разів модель може попросити виклик функцій, перш ніж ми змусимо її відповісти текстом.
     public const int MaxToolRounds = 5;
 
+    // Результат функції — це текст усередині JSON, тож \uXXXX модель побачила б буквально.
+    private static readonly JsonSerializerOptions ToolResultOptions = new()
+    {
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+    };
+
     private readonly HttpClient _httpClient;
     private readonly string? _apiKey;
     private readonly string _model;
@@ -86,7 +92,7 @@ public class DeepSeekClient : IDeepSeekClient
                 {
                     ["role"] = "tool",
                     ["tool_call_id"] = toolCall?["id"]?.GetValue<string>() ?? "",
-                    ["content"] = result.ToJsonString(),
+                    ["content"] = result.ToJsonString(ToolResultOptions),
                 });
             }
         }

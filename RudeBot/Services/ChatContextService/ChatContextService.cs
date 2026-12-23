@@ -9,9 +9,12 @@ public class ChatContextService : IChatContextService
         _repo = repo;
     }
 
-    public async Task<List<ChatContextMessage>> GetMessagesAsync(long chatId)
+    public async Task<List<ChatContextMessage>> GetMessagesAsync(long chatId, int? excludeMessageId = null)
     {
         var rows = await _repo.GetLastNAsync(chatId, ChatContextConsts.WindowSize);
-        return rows.Select(m => new ChatContextMessage(m.UserName, m.Text, m.UserId)).ToList();
+        return rows
+            .Where(m => excludeMessageId is null || m.MessageId != excludeMessageId)
+            .Select(m => new ChatContextMessage(m.UserName, m.Text, m.UserId, m.CreatedAt))
+            .ToList();
     }
 }

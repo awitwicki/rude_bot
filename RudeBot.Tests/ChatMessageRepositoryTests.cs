@@ -8,6 +8,8 @@ namespace RudeBot.Tests;
 
 public class ChatMessageRepositoryTests
 {
+    private static ChatMessageSearch Find(params string[] terms) => new() { Terms = terms };
+
     private static DataContext CreateInMemoryContext()
     {
         var options = new DbContextOptionsBuilder<DataContext>()
@@ -194,7 +196,7 @@ public class ChatMessageRepositoryTests
         ctx.ChatMessages.Add(new ChatMessage { ChatId = 1, UserId = 9, UserName = "c", Text = "нічого спільного", CreatedAt = t0.AddMinutes(2) });
         await ctx.SaveChangesAsync();
 
-        var result = await repo.SearchAsync(1, "ТеСл", 10);
+        var result = await repo.SearchAsync(1, Find("ТеСл"));
 
         Assert.Equal(2, result.Count);
         Assert.Equal("тесла зарядилась", result[0].Text);
@@ -213,7 +215,7 @@ public class ChatMessageRepositoryTests
         ctx.ChatMessages.Add(new ChatMessage { ChatId = 1, UserId = 7, UserName = "a", Text = "тесла тут", CreatedAt = t0 });
         await ctx.SaveChangesAsync();
 
-        var result = await repo.SearchAsync(1, "тесла", 10);
+        var result = await repo.SearchAsync(1, Find("тесла"));
 
         Assert.Single(result);
         Assert.Equal("тесла тут", result[0].Text);
@@ -228,8 +230,76 @@ public class ChatMessageRepositoryTests
         ctx.ChatMessages.Add(new ChatMessage { ChatId = 1, UserId = 7, UserName = "a", Text = "будь-що", CreatedAt = DateTime.UtcNow });
         await ctx.SaveChangesAsync();
 
-        Assert.Empty(await repo.SearchAsync(1, "%", 10));
-        Assert.Empty(await repo.SearchAsync(1, "_", 10));
-        Assert.Empty(await repo.SearchAsync(1, "   ", 10));
+        Assert.Empty(await repo.SearchAsync(1, Find("%")));
+        Assert.Empty(await repo.SearchAsync(1, Find("_")));
+    }
+
+    private static readonly DateTime T0 = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
+    private static ChatMessage Msg(string text, int minute, long userId = 7, int? messageId = null) => new()
+    {
+        ChatId = 1, UserId = userId, UserName = "u", Text = text, MessageId = messageId, CreatedAt = T0.AddMinutes(minute),
+    };
+
+    private static async Task<ChatMessageRepository> RepoWith(DataContext ctx, params ChatMessage[] messages)
+    {
+        ctx.ChatMessages.AddRange(messages);
+        await ctx.SaveChangesAsync();
+        return new ChatMessageRepository(ctx);
+    }
+
+    [Fact]
+    public async Task SearchAsync_RanksByMatchedTerms_AndPutsQuestionsToBotLast()
+    {
+        await using var ctx = CreateInMemoryContext();
+        var repo = await RepoWith(ctx,
+            Msg("машину нарешті купив", 0),
+            Msg("помив машину", 1),
+            Msg("кіт хто купив машину?", 2));
+
+        var result = await repo.SearchAsync(1, Find("купив", "машин"));
+
+        Assert.Equal(new[] { "машину нарешті купив", "помив машину", "кіт хто купив машину?" }, result.Select(m => m.Text));
+    }
+
+    [Fact]
+    public async Task SearchAsync_FiltersByUserDatesAndCurrentMessage()
+    {
+        await using var ctx = CreateInMemoryContext();
+        var repo = await RepoWith(ctx,
+            Msg("рано", 0), Msg("підходить", 10), Msg("інший автор", 11, userId: 8),
+            Msg("саме питання", 12, messageId: 5), Msg("на межі", 20));
+
+        var result = await repo.SearchAsync(1, new ChatMessageSearch
+        {
+            UserId = 7, FromUtc = T0.AddMinutes(5), ToUtc = T0.AddMinutes(20), ExcludeMessageId = 5,
+        });
+
+        Assert.Equal("підходить", Assert.Single(result).Text);
+    }
+
+    [Fact]
+    public async Task GetAroundAsync_ReturnsNearestNeighboursInOrder()
+    {
+        await using var ctx = CreateInMemoryContext();
+        var hit = Msg("hit", 100);
+        var repo = await RepoWith(ctx,
+            Msg("задалеко", 0), Msg("b1", 98), hit, Msg("a1", 100), Msg("a2", 101), Msg("a3", 102));
+
+        var result = await repo.GetAroundAsync(hit, 2, TimeSpan.FromHours(1));
+
+        Assert.Equal(new[] { "b1", "a1", "a2" }, result.Select(m => m.Text));
+    }
+
+    [Fact]
+    public void SearchQuery_TranslatesToPostgresSql()
+    {
+        var options = new DbContextOptionsBuilder<DataContext>().UseNpgsql("Host=unused").Options;
+        using var ctx = new DataContext(options);
+
+        var sql = ChatMessageRepository.BuildSearchQuery(ctx.ChatMessages, 1, Find("тесл", "tesla")).ToQueryString();
+
+        Assert.Contains("ORDER BY", sql);
+        Assert.Contains("LIMIT", sql);
     }
 }

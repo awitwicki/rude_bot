@@ -471,7 +471,7 @@ public class BotHandlerTests
     {
         // Arrange
         AiLimiterAllows();
-        _aiResponder.RespondAsync(1, 7, "vasya", "як справи", Arg.Any<CancellationToken>()).Returns("няв");
+        _aiResponder.RespondAsync(new AiRequest(1, 7, "vasya", "як справи", 1), Arg.Any<CancellationToken>()).Returns("няв");
 
         // Act
         await CreateAiHandler("кіт як справи").ChatGptAsk();
@@ -493,7 +493,7 @@ public class BotHandlerTests
         await CreateAiHandler("кіт як справи").ChatGptAsk();
 
         // Assert
-        await _aiResponder.DidNotReceive().RespondAsync(Arg.Any<long>(), Arg.Any<long>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
+        await _aiResponder.DidNotReceive().RespondAsync(Arg.Any<AiRequest>(), Arg.Any<CancellationToken>());
         await _telegramBotClient.Received(1).SendRequest(
             Arg.Is<SendMessageRequest>(r => r.Text.Contains("10") && r.Text.Contains("5 год 12 хв")),
             Arg.Any<CancellationToken>());
@@ -504,7 +504,7 @@ public class BotHandlerTests
     {
         // Arrange
         AiLimiterAllows();
-        _aiResponder.RespondAsync(Arg.Any<long>(), Arg.Any<long>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+        _aiResponder.RespondAsync(Arg.Any<AiRequest>(), Arg.Any<CancellationToken>())
             .Returns<string>(_ => throw new HttpRequestException("boom"));
 
         // Act
@@ -526,7 +526,7 @@ public class BotHandlerTests
         _chatSettingsService.GetChatSettings(Arg.Any<long>())
             .Returns(Task.FromResult(new ChatSettings { SendRandomMessages = true, UseChatGpt = true }));
         AiLimiterRejects(TimeSpan.FromMinutes(40));
-        _aiResponder.RespondAsync(Arg.Any<long>(), Arg.Any<long>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+        _aiResponder.RespondAsync(Arg.Any<AiRequest>(), Arg.Any<CancellationToken>())
             .Returns("няв");
 
         // Act: the 1.5% random trigger legitimately bypasses the limit, so retry until we hit the limited path
@@ -541,7 +541,7 @@ public class BotHandlerTests
         }
 
         // Assert
-        await _aiResponder.DidNotReceive().RespondAsync(Arg.Any<long>(), Arg.Any<long>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
+        await _aiResponder.DidNotReceive().RespondAsync(Arg.Any<AiRequest>(), Arg.Any<CancellationToken>());
         await _telegramBotClient.Received(1).SendRequest(
             Arg.Is<SendMessageRequest>(r => r.Text.Contains("40 хв")),
             Arg.Any<CancellationToken>());
@@ -556,7 +556,7 @@ public class BotHandlerTests
         _chatSettingsService.GetChatSettings(Arg.Any<long>())
             .Returns(Task.FromResult(new ChatSettings { SendRandomMessages = true, UseChatGpt = true }));
         AiLimiterAllows();
-        _aiResponder.RespondAsync(1, 7, "vasya", "а що скажеш?", Arg.Any<CancellationToken>()).Returns("няв");
+        _aiResponder.RespondAsync(new AiRequest(1, 7, "vasya", "а що скажеш?", 1), Arg.Any<CancellationToken>()).Returns("няв");
 
         // Act
         await CreateAiHandler("а що скажеш?", replyToUserId: botId).MessageTrigger();
@@ -564,6 +564,22 @@ public class BotHandlerTests
         // Assert
         await _telegramBotClient.Received(1).SendRequest(
             Arg.Is<SendMessageRequest>(r => r.Text == "няв"),
+            Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task ChatGptAsk_PassesRepliedMessageAndStripsOnlyThePrefix()
+    {
+        AiLimiterAllows();
+        _aiResponder.RespondAsync(Arg.Any<AiRequest>(), Arg.Any<CancellationToken>()).Returns("няв");
+        var handler = CreateAiHandler("кіт чий кіт кращий?", replyToUserId: 8);
+        handler.Update.Message!.ReplyToMessage!.From!.Username = "petro";
+        handler.Update.Message.ReplyToMessage.Text = "мій кіт кращий";
+
+        await handler.ChatGptAsk();
+
+        await _aiResponder.Received(1).RespondAsync(
+            new AiRequest(1, 7, "vasya", "чий кіт кращий?", 1, new AiReplyContext(8, "petro", "мій кіт кращий")),
             Arg.Any<CancellationToken>());
     }
 }

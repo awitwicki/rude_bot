@@ -1,3 +1,4 @@
+using System.Linq.Expressions;
 using Microsoft.EntityFrameworkCore;
 using RudeBot.Database;
 using RudeBot.Domain;
@@ -60,34 +61,102 @@ public class ChatMessageRepository : IChatMessageRepository
             .ToListAsync();
     }
 
-    public async Task<List<ChatMessage>> SearchAsync(long chatId, string query, int count, bool sanitizeCommands = true)
+    public Task<List<ChatMessage>> SearchAsync(long chatId, ChatMessageSearch search) =>
+        BuildSearchQuery(_dbContext.ChatMessages, chatId, search).ToListAsync();
+
+    internal static IQueryable<ChatMessage> BuildSearchQuery(
+        IQueryable<ChatMessage> messages, long chatId, ChatMessageSearch search)
     {
-        if (string.IsNullOrWhiteSpace(query))
-        {
-            return new List<ChatMessage>();
-        }
+        var botUserId = Consts.BotUserId;
 
-        // % і _ — вайлдкарди LIKE; прибираємо їх, щоб запит моделі не перетворився на "знайди все"
-        var needle = query.Trim().Replace("%", "").Replace("_", "").ToLower();
-
-        if (needle.Length == 0)
-        {
-            return new List<ChatMessage>();
-        }
-
-        var pattern = $"%{needle}%";
-
-        var rows = _dbContext.ChatMessages
+        var rows = messages
             .AsNoTracking()
-            .Where(m => m.ChatId == chatId)
-            .Where(m => EF.Functions.Like(m.Text.ToLower(), pattern));
+            .Where(m => m.ChatId == chatId && m.UserId != botUserId);
 
-        rows = ExcludeCommands(rows, sanitizeCommands);
+        rows = ExcludeCommands(rows, true);
 
-        return await rows
-            .OrderByDescending(m => m.CreatedAt)
-            .Take(count)
+        if (search.UserId is { } userId) rows = rows.Where(m => m.UserId == userId);
+        if (search.FromUtc is { } from) rows = rows.Where(m => m.CreatedAt >= from);
+        if (search.ToUtc is { } to) rows = rows.Where(m => m.CreatedAt < to);
+        if (search.ExcludeMessageId is { } excluded) rows = rows.Where(m => m.MessageId != excluded);
+
+        var terms = search.Terms
+            .Where(t => !string.IsNullOrWhiteSpace(t))
+            .Select(t => t.Trim().ToLowerInvariant())
+            .Distinct()
+            .ToArray();
+
+        if (terms.Length == 0)
+        {
+            return rows
+                .OrderByDescending(m => m.CreatedAt)
+                .Take(search.Count);
+        }
+
+        var (anyTermMatches, matchedTermsCount) = BuildTermExpressions(terms);
+
+        return rows
+            .Where(anyTermMatches)
+            .OrderBy(m => m.Text.ToLower().StartsWith("кіт ") ? 1 : 0)
+            .ThenByDescending(matchedTermsCount)
+            .ThenByDescending(m => m.CreatedAt)
+            .Take(search.Count);
+    }
+
+    /// <summary>
+    /// «t1 OR t2 OR ...» і «скільки з них збіглося». Будуємо руками, бо terms.Any(...) і terms.Count(...)
+    /// у запиті перекладає не кожен провайдер EF (in-memory у тестах — ні).
+    /// </summary>
+    private static (Expression<Func<ChatMessage, bool>> Any, Expression<Func<ChatMessage, int>> Count)
+        BuildTermExpressions(IReadOnlyList<string> terms)
+    {
+        var message = Expression.Parameter(typeof(ChatMessage), "m");
+        var lowerText = Expression.Call(
+            Expression.Property(message, nameof(ChatMessage.Text)), nameof(string.ToLower), Type.EmptyTypes);
+
+        Expression any = Expression.Constant(false);
+        Expression count = Expression.Constant(0);
+
+        foreach (var term in terms)
+        {
+            // Доступ до поля замикання, а не константа: так EF зробить із терміна SQL-параметр
+            Expression<Func<string>> parameter = () => term;
+            var contains = Expression.Call(lowerText, nameof(string.Contains), Type.EmptyTypes, parameter.Body);
+
+            any = Expression.OrElse(any, contains);
+            count = Expression.Add(count, Expression.Condition(contains, Expression.Constant(1), Expression.Constant(0)));
+        }
+
+        return (Expression.Lambda<Func<ChatMessage, bool>>(any, message),
+            Expression.Lambda<Func<ChatMessage, int>>(count, message));
+    }
+
+    public async Task<List<ChatMessage>> GetAroundAsync(ChatMessage message, int countEachSide, TimeSpan maxGap)
+    {
+        var earliest = message.CreatedAt - maxGap;
+        var latest = message.CreatedAt + maxGap;
+
+        var nearby = ExcludeCommands(
+            _dbContext.ChatMessages.AsNoTracking().Where(m => m.ChatId == message.ChatId), true);
+
+        // Час може збігатися до секунди, тому порядок у межах однакового часу задає Id
+        var before = await nearby
+            .Where(m => m.CreatedAt >= earliest)
+            .Where(m => m.CreatedAt < message.CreatedAt || (m.CreatedAt == message.CreatedAt && m.Id < message.Id))
+            .OrderByDescending(m => m.CreatedAt).ThenByDescending(m => m.Id)
+            .Take(countEachSide)
             .ToListAsync();
+
+        var after = await nearby
+            .Where(m => m.CreatedAt <= latest)
+            .Where(m => m.CreatedAt > message.CreatedAt || (m.CreatedAt == message.CreatedAt && m.Id > message.Id))
+            .OrderBy(m => m.CreatedAt).ThenBy(m => m.Id)
+            .Take(countEachSide)
+            .ToListAsync();
+
+        before.Reverse();
+        before.AddRange(after);
+        return before;
     }
 
     private static IQueryable<ChatMessage> ExcludeCommands(IQueryable<ChatMessage> query, bool sanitizeCommands)

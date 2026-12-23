@@ -17,15 +17,15 @@ public class AiPromptBuilderTests
         string message = "як справи?",
         IReadOnlyList<ChatContextMessage>? context = null,
         IReadOnlyList<RosterEntry>? roster = null,
-        long? creatorId = null) =>
+        long? creatorId = null,
+        AiReplyContext? replyTo = null) =>
         AiPromptBuilder.Build(
-            userId,
-            "johndoe",
-            message,
+            new AiRequest(1, userId, "johndoe", message, 5, replyTo),
             context ?? Array.Empty<ChatContextMessage>(),
             roster ?? Roster,
             botUserId: 999,
-            creatorId: creatorId);
+            creatorId: creatorId,
+            nowUtc: new DateTime(2026, 7, 1, 21, 30, 0, DateTimeKind.Utc));
 
     [Fact]
     public void Build_RendersRosterWithAliases()
@@ -80,5 +80,30 @@ public class AiPromptBuilderTests
         var prompt = Build(message: "що там у Петра?");
 
         Assert.EndsWith("Повідомлення від johndoe:\nщо там у Петра?", prompt);
+    }
+
+    [Fact]
+    public void Build_TellsCurrentKyivTimeAndMessageTimes()
+    {
+        var context = new[]
+        {
+            new ChatContextMessage("johndoe", "привіт", 7, new DateTime(2026, 7, 1, 9, 0, 0, DateTimeKind.Utc)),
+        };
+
+        var prompt = Build(context: context);
+
+        Assert.Contains("Зараз 2026-07-02 00:30", prompt);
+        Assert.Contains("[2026-07-01 12:00] johndoe: привіт", prompt);
+    }
+
+    [Fact]
+    public void Build_ShowsWhichMessageIsBeingRepliedTo()
+    {
+        var prompt = Build(message: "це правда?", replyTo: new AiReplyContext(8, "petro", "земля пласка", "пласка"));
+
+        Assert.Contains("johndoe відповідає на повідомлення від petro:\nземля пласка", prompt);
+        Assert.Contains("цитата з нього:\nпласка", prompt);
+        Assert.EndsWith("Повідомлення від johndoe:\nце правда?", prompt);
+        Assert.Contains("на твоє попереднє повідомлення:\nмяу", Build(replyTo: new AiReplyContext(999, "bot", "мяу")));
     }
 }

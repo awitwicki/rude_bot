@@ -33,26 +33,24 @@ public class AiResponder : IAiResponder
         _logger = logger;
     }
 
-    public async Task<string> RespondAsync(
-        long chatId,
-        long userId,
-        string userName,
-        string message,
-        CancellationToken cancellationToken = default)
+    public async Task<string> RespondAsync(AiRequest request, CancellationToken cancellationToken = default)
     {
+        var chatId = request.ChatId;
+
         // Sequential on purpose: these three services share one request-scoped DataContext
         // (all InstancePerLifetimeScope in Program.cs). Task.WhenAll here would race concurrent
         // EF Core operations on the same context instance and throw InvalidOperationException.
-        var context = await _chatContextService.GetMessagesAsync(chatId);
+        var context = await _chatContextService.GetMessagesAsync(chatId, request.MessageId);
         var stats = await _userManager.GetAllUsersChatStats(chatId);
         var profiles = await _userProfileService.ListForChatAsync(chatId);
 
         var roster = RosterBuilder.Build(stats, profiles, context, Consts.BotUserId);
 
         var prompt = AiPromptBuilder.Build(
-            userId, userName, message, context, roster, Consts.BotUserId, Consts.CreatorId);
+            request, context, roster, Consts.BotUserId, Consts.CreatorId, DateTime.UtcNow);
 
-        var tool = new ChatRagTool(chatId, roster, _chatMessageRepository, _userProfileService, _logger);
+        var tool = new ChatRagTool(chatId, roster, _chatMessageRepository, _userProfileService, _logger,
+            currentMessageId: request.MessageId);
 
         return await _deepSeekClient.CompleteAsync(prompt, tool, cancellationToken);
     }

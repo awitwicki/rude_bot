@@ -10,21 +10,23 @@ namespace RudeBot.Services.Ai;
 /// </summary>
 public static class AiPromptBuilder
 {
+    public const int MaxReplyLength = 1000;
+
     public static string Build(
-        long userId,
-        string currentUserName,
-        string currentMessage,
+        AiRequest request,
         IReadOnlyList<ChatContextMessage> context,
         IReadOnlyList<RosterEntry> roster,
         long botUserId,
-        long? creatorId)
+        long? creatorId,
+        DateTime nowUtc)
     {
-        var basePrompt = creatorId.HasValue && userId == creatorId.Value
+        var basePrompt = creatorId.HasValue && request.UserId == creatorId.Value
             ? Resources.AiPromptCreator
             : Resources.AiPrompt;
 
         var sb = new StringBuilder();
         sb.Append(basePrompt).Append("\n\n");
+        sb.Append("Зараз ").Append(ChatTime.Format(nowUtc)).Append(" за Києвом.\n\n");
 
         if (roster.Count > 0)
         {
@@ -42,9 +44,14 @@ public static class AiPromptBuilder
                 sb.Append('\n');
             }
 
-            sb.Append("Якщо для відповіді потрібні подробиці про когось із них — характер, ")
-              .Append("минулі повідомлення чи статистика — виклич відповідну функцію, не вигадуй.\n\n");
+            sb.Append('\n');
         }
+
+        sb.Append("Нижче лише кілька останніх повідомлень, а вся історія чату доступна через функції. ")
+          .Append("Якщо питають про людину (характер, статистика, що писала), про тему, подію чи певний час, ")
+          .Append("а в контексті відповіді немає — виклич відповідну функцію, не вигадуй. ")
+          .Append("Якщо пошук нічого не дав, спробуй ще раз з іншими словами; якщо й тоді порожньо — ")
+          .Append("чесно скажи, що такого в чаті не знайшов.\n\n");
 
         if (context.Count > 0)
         {
@@ -53,6 +60,11 @@ public static class AiPromptBuilder
 
             foreach (var msg in context)
             {
+                if (msg.CreatedAt is { } createdAt)
+                {
+                    sb.Append('[').Append(ChatTime.Format(createdAt)).Append("] ");
+                }
+
                 if (msg.UserId == botUserId)
                 {
                     sb.Append("[твоя відповідь] ");
@@ -64,8 +76,34 @@ public static class AiPromptBuilder
             sb.Append('\n');
         }
 
-        sb.Append("Повідомлення від ").Append(currentUserName).Append(":\n").Append(currentMessage);
+        if (request.ReplyTo is { } reply)
+        {
+            sb.Append(request.UserName).Append(" відповідає на ");
+
+            if (reply.UserId == botUserId)
+            {
+                sb.Append("твоє попереднє повідомлення");
+            }
+            else
+            {
+                sb.Append("повідомлення від ").Append(reply.UserName);
+            }
+
+            sb.Append(":\n").Append(Truncate(reply.Text)).Append('\n');
+
+            if (!string.IsNullOrWhiteSpace(reply.Quote))
+            {
+                sb.Append("Виділена цитата з нього:\n").Append(Truncate(reply.Quote)).Append('\n');
+            }
+
+            sb.Append('\n');
+        }
+
+        sb.Append("Повідомлення від ").Append(request.UserName).Append(":\n").Append(request.Text);
 
         return sb.ToString();
     }
+
+    private static string Truncate(string text) =>
+        text.Length <= MaxReplyLength ? text : text[..MaxReplyLength] + "…";
 }

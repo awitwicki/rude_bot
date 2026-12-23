@@ -401,7 +401,7 @@ public class BotHandler : BaseHandler
     [MessageHandler("^кіт ")]
     public async Task ChatGptAsk()
     {
-        var inputMessageTest = Message!.Text!.Replace("кіт ", "").Replace("Кіт ", "");
+        var inputMessageTest = Message!.Text!["кіт ".Length..];
         var returnMessage = ":)";
     
         if (String.IsNullOrEmpty(inputMessageTest))
@@ -418,7 +418,7 @@ public class BotHandler : BaseHandler
         try
         {
             var currentUserName = User.Username ?? User.FirstName ?? User.Id.ToString();
-            returnMessage = await _aiResponder.RespondAsync(ChatId, User.Id, currentUserName, inputMessageTest);
+            returnMessage = await _aiResponder.RespondAsync(BuildAiRequest(currentUserName, inputMessageTest));
 
             if (string.IsNullOrWhiteSpace(returnMessage))
             {
@@ -523,7 +523,7 @@ public class BotHandler : BaseHandler
                         await BotClient.SendChatAction(ChatId, ChatAction.Typing);
 
                         var currentUserName = User.Username ?? User.FirstName ?? User.Id.ToString();
-                        replyText = await _aiResponder.RespondAsync(ChatId, User.Id, currentUserName, Message!.Text!);
+                        replyText = await _aiResponder.RespondAsync(BuildAiRequest(currentUserName, Message!.Text!));
 
                         if (string.IsNullOrWhiteSpace(replyText))
                         {
@@ -557,6 +557,24 @@ public class BotHandler : BaseHandler
                 await _chatMessageRepository.PersistBotSentAsync(sentMessage, replyText);
             }
         }
+    }
+
+    private AiRequest BuildAiRequest(string userName, string text) =>
+        new(ChatId, User.Id, userName, text, Message.MessageId, BuildReplyContext());
+
+    private AiReplyContext? BuildReplyContext()
+    {
+        var reply = Message.ReplyToMessage;
+        if (reply is null) return null;
+
+        var text = reply.Text ?? reply.Caption;
+        if (reply.Photo != null) text = $"[image] {text}".TrimEnd();
+        else if (reply.Video != null) text = $"[video] {text}".TrimEnd();
+
+        if (string.IsNullOrWhiteSpace(text)) return null;
+
+        var userName = reply.From?.Username ?? reply.From?.FirstName ?? "невідомо хто";
+        return new AiReplyContext(reply.From?.Id ?? 0, userName, text, Message.Quote?.Text);
     }
 
     private async Task ReplyAiLimitExceeded(TimeSpan retryAfter)

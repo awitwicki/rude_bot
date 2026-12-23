@@ -42,7 +42,7 @@ public class DeepSeekClientTests
         public Task<JsonNode> CallAsync(string name, JsonNode? args, CancellationToken cancellationToken = default)
         {
             Calls.Add((name, args));
-            return Task.FromResult<JsonNode>(new JsonObject { ["karma"] = 12 });
+            return Task.FromResult<JsonNode>(new JsonObject { ["karma"] = 12, ["name"] = "Петро" });
         }
     }
 
@@ -159,7 +159,7 @@ public class DeepSeekClientTests
         Assert.Equal("call-1", followUp[1]?["tool_calls"]?[0]?["id"]?.ToString());
         Assert.Equal("tool", followUp[2]?["role"]?.ToString());
         Assert.Equal("call-1", followUp[2]?["tool_call_id"]?.ToString());
-        Assert.Equal("{\"karma\":12}", followUp[2]?["content"]?.ToString());
+        Assert.Equal("{\"karma\":12,\"name\":\"Петро\"}", followUp[2]?["content"]?.ToString());
     }
 
     [Fact]

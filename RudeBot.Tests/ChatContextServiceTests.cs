@@ -16,7 +16,7 @@ public class ChatContextServiceTests
             new() { UserName = "a", Text = "hi", CreatedAt = DateTime.UtcNow.AddMinutes(-2) },
             new() { UserName = "b", Text = "yo", CreatedAt = DateTime.UtcNow.AddMinutes(-1) },
         };
-        repo.GetLastNAsync(42, 10).Returns(rows);
+        repo.GetLastNAsync(42, ChatContextConsts.WindowSize).Returns(rows);
 
         var service = new ChatContextService(repo);
 
@@ -38,6 +38,22 @@ public class ChatContextServiceTests
         var service = new ChatContextService(repo);
         await service.GetMessagesAsync(7);
 
-        await repo.Received(1).GetLastNAsync(7, 10);
+        await repo.Received(1).GetLastNAsync(7, ChatContextConsts.WindowSize);
+    }
+
+    [Fact]
+    public async Task GetMessagesAsync_DropsTheMessageBeingAnswered()
+    {
+        var repo = Substitute.For<IChatMessageRepository>();
+        repo.GetLastNAsync(42, ChatContextConsts.WindowSize).Returns(new List<ChatMessage>
+        {
+            new() { UserName = "a", Text = "без id" },
+            new() { UserName = "a", Text = "раніше", MessageId = 1 },
+            new() { UserName = "a", Text = "саме питання", MessageId = 2 },
+        });
+
+        var result = await new ChatContextService(repo).GetMessagesAsync(42, excludeMessageId: 2);
+
+        Assert.Equal(new[] { "без id", "раніше" }, result.Select(m => m.Text));
     }
 }
